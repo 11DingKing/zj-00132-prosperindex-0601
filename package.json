@@ -1,0 +1,17 @@
+{
+  "name": "prosperindex",
+  "version": "1.0.0",
+  "description": "物流业景气指数计算系统",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "init:db": "node src/init/initDb.js",
+    "seed": "node src/init/seedData.js",
+    "setup": "node src/init/initDb.js && node src/init/seedData.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "better-sqlite3": "^11.3.0"
+  }
+}
