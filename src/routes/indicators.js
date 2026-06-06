@@ -8,6 +8,10 @@ const {
   validateIndicatorWeights,
 } = require("../services/dataService");
 const { REGIONS } = require("../config/indicators");
+const {
+  adjustForDirection,
+  isExpanding,
+} = require("../services/indexCalculator");
 
 function getRegionName(code) {
   const region = REGIONS.find((r) => r.code === code);
@@ -95,16 +99,14 @@ router.get("/:code/history", (req, res) => {
       const surveyData = getSurveyData(month, region);
       const survey = surveyData.find((s) => s.indicator_code === code);
       if (survey) {
-        const adjusted =
-          survey.direction === "negative"
-            ? 100 - survey.raw_value
-            : survey.raw_value;
+        const adjusted = adjustForDirection(survey.raw_value, survey.direction);
+        const expanding = isExpanding(adjusted);
         history.push({
           yearMonth: month,
           rawValue: survey.raw_value,
           adjustedValue: Math.round(adjusted * 100) / 100,
-          expanding: adjusted >= 50,
-          statusText: adjusted >= 50 ? "扩张" : "收缩",
+          expanding,
+          statusText: expanding ? "扩张" : "收缩",
         });
       }
     }
