@@ -1,16 +1,24 @@
 const db = require('../db');
-const { INDICATORS } = require('../config/indicators');
+const { INDICATORS, REGIONS, DEFAULT_REGION_WEIGHTS } = require('../config/indicators');
 
-function saveMonthSurvey(yearMonth, indicatorValues) {
+function isValidRegionCode(regionCode) {
+  return REGIONS.some(r => r.code === regionCode);
+}
+
+function saveMonthSurvey(yearMonth, indicatorValues, regionCode = 'national') {
+  if (!isValidRegionCode(regionCode)) {
+    throw new Error(`无效的区域代码: ${regionCode}`);
+  }
+
   const validCodes = INDICATORS.map(i => i.code);
   const insertStmt = db.prepare(`
-    INSERT OR REPLACE INTO monthly_survey (year_month, indicator_code, raw_value)
-    VALUES (?, ?, ?)
+    INSERT OR REPLACE INTO monthly_survey (year_month, region_code, indicator_code, raw_value)
+    VALUES (?, ?, ?, ?)
   `);
 
   const transaction = db.transaction((entries) => {
     for (const entry of entries) {
-      insertStmt.run(entry.yearMonth, entry.code, entry.value);
+      insertStmt.run(entry.yearMonth, entry.regionCode, entry.code, entry.value);
     }
   });
 
@@ -25,37 +33,138 @@ function saveMonthSurvey(yearMonth, indicatorValues) {
     if (value < 0 || value > 100) {
       throw new Error(`指标 ${code} 的值必须在 0-100 之间`);
     }
-    entries.push({ yearMonth, code, value });
+    entries.push({ yearMonth, regionCode, code, value });
   }
 
   transaction(entries);
 
   return {
     yearMonth,
+    regionCode,
     savedCount: entries.length,
     savedIndicators: entries.map(e => ({ code: e.code, value: e.value }))
   };
 }
 
-function getMonthSurvey(yearMonth) {
+function getMonthSurvey(yearMonth, regionCode = 'national') {
+  if (!isValidRegionCode(regionCode)) {
+    throw new Error(`无效的区域代码: ${regionCode}`);
+  }
+
   const stmt = db.prepare(`
     SELECT s.indicator_code, s.raw_value, i.name, i.weight, i.direction, i.description
     FROM monthly_survey s
     JOIN indicators i ON s.indicator_code = i.code
-    WHERE s.year_month = ?
+    WHERE s.year_month = ? AND s.region_code = ?
     ORDER BY i.weight DESC
   `);
-  return stmt.all(yearMonth);
+  return stmt.all(yearMonth, regionCode);
 }
 
-function deleteMonthSurvey(yearMonth) {
-  const stmt = db.prepare('DELETE FROM monthly_survey WHERE year_month = ?');
-  const result = stmt.run(yearMonth);
+function deleteMonthSurvey(yearMonth, regionCode = 'national') {
+  if (!isValidRegionCode(regionCode)) {
+    throw new Error(`无效的区域代码: ${regionCode}`);
+  }
+
+  const stmt = db.prepare('DELETE FROM monthly_survey WHERE year_month = ? AND region_code = ?');
+  const result = stmt.run(yearMonth, regionCode);
   return { deletedCount: result.changes };
+}
+
+function saveRegionWeights(yearMonth, weights) {
+  const validRegionCodes = REGIONS.filter(r => !r.isNational).map(r => r.code);
+  
+  const totalWeight = Object.values(weights).reduce((sum, w) => sum + w, 0);
+  if (Math.abs(totalWeight - 1.0) > 0.0001) {
+    throw new Error(`区域权重之和必须等于1.0，当前为: ${totalWeight}`);
+  }
+
+  for (const [code, weight] of Object.entries(weights)) {
+    if (!validRegionCodes.includes(code)) {
+      throw new Error(`无效的区域代码: ${code}`);
+    }
+    if (typeof weight !== 'number' || isNaN(weight)) {
+      throw new Error(`区域 ${code} 的权重必须是数字`);
+    }
+    if (weight < 0 || weight > 1) {
+      throw new Error(`区域 ${code} 的权重必须在 0-1 之间`);
+    }
+  }
+
+  const insertStmt = db.prepare(`
+    INSERT OR REPLACE INTO region_weights (year_month, region_code, weight)
+    VALUES (?, ?, ?)
+  `);
+
+  const transaction = db.transaction((weightEntries) => {
+    for (const entry of weightEntries) {
+      insertStmt.run(entry.yearMonth, entry.regionCode, entry.weight);
+    }
+  });
+
+  const weightEntries = [];
+  for (const [code, weight] of Object.entries(weights)) {
+    weightEntries.push({ yearMonth, regionCode: code, weight });
+  }
+
+  transaction(weightEntries);
+
+  return {
+    yearMonth,
+    savedCount: weightEntries.length,
+    weights: weightEntries.map(e => ({ regionCode: e.regionCode, weight: e.weight }))
+  };
+}
+
+function getRegionWeights(yearMonth) {
+  const stmt = db.prepare(`
+    SELECT region_code, weight
+    FROM region_weights
+    WHERE year_month = ?
+  `);
+  const rows = stmt.all(yearMonth);
+  
+  if (rows.length === 0) {
+    return DEFAULT_REGION_WEIGHTS;
+  }
+
+  const weights = {};
+  for (const row of rows) {
+    weights[row.region_code] = row.weight;
+  }
+  return weights;
+}
+
+function getAllRegions() {
+  const stmt = db.prepare('SELECT * FROM regions ORDER BY is_national DESC, code');
+  return stmt.all().map(r => ({
+    ...r,
+    isNational: r.is_national === 1
+  }));
+}
+
+function getAvailableMonths(regionCode = null) {
+  let sql = 'SELECT DISTINCT year_month FROM monthly_survey';
+  const params = [];
+  
+  if (regionCode) {
+    sql += ' WHERE region_code = ?';
+    params.push(regionCode);
+  }
+  
+  sql += ' ORDER BY year_month';
+  
+  const stmt = db.prepare(sql);
+  return stmt.all(...params).map(r => r.year_month);
 }
 
 module.exports = {
   saveMonthSurvey,
   getMonthSurvey,
-  deleteMonthSurvey
+  deleteMonthSurvey,
+  saveRegionWeights,
+  getRegionWeights,
+  getAllRegions,
+  getAvailableMonths,
+  isValidRegionCode
 };

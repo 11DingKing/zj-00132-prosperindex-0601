@@ -1,3 +1,36 @@
+const REGIONS = [
+  {
+    code: 'national',
+    name: '全国',
+    isNational: true,
+    description: '全国综合口径'
+  },
+  {
+    code: 'east',
+    name: '东部',
+    isNational: false,
+    description: '东部沿海地区'
+  },
+  {
+    code: 'central',
+    name: '中部',
+    isNational: false,
+    description: '中部内陆地区'
+  },
+  {
+    code: 'west',
+    name: '西部',
+    isNational: false,
+    description: '西部欠发达地区'
+  }
+];
+
+const DEFAULT_REGION_WEIGHTS = {
+  east: 0.55,
+  central: 0.30,
+  west: 0.15
+};
+
 const INDICATORS = [
   {
     code: 'business_volume',
@@ -68,5 +101,7 @@ const PROSPERITY_THRESHOLD = 50;
 
 module.exports = {
   INDICATORS,
+  REGIONS,
+  DEFAULT_REGION_WEIGHTS,
   PROSPERITY_THRESHOLD
 };
