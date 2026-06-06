@@ -1,6 +1,52 @@
 const db = require("../db");
-const { PROSPERITY_THRESHOLD, INDICATORS, REGIONS } = require("../config/indicators");
-const { getRegionWeights, isValidRegionCode, getAvailableMonths } = require("./dataService");
+const {
+  PROSPERITY_THRESHOLD,
+  INDICATORS,
+  REGIONS,
+} = require("../config/indicators");
+const {
+  getRegionWeights,
+  isValidRegionCode,
+  getAvailableMonths,
+  validateIndicatorWeights,
+  validateRegionWeights,
+} = require("./dataService");
+
+function checkIndicatorWeights(indicators) {
+  const weights = {};
+  for (const ind of indicators) {
+    weights[ind.code] = ind.weight;
+  }
+  try {
+    validateIndicatorWeights(weights);
+    return {
+      valid: true,
+      totalWeight: Object.values(weights).reduce((sum, w) => sum + w, 0),
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      error: error.message,
+      totalWeight: Object.values(weights).reduce((sum, w) => sum + w, 0),
+    };
+  }
+}
+
+function checkRegionWeights(weights) {
+  try {
+    validateRegionWeights(weights);
+    return {
+      valid: true,
+      totalWeight: Object.values(weights).reduce((sum, w) => sum + w, 0),
+    };
+  } catch (error) {
+    return {
+      valid: false,
+      error: error.message,
+      totalWeight: Object.values(weights).reduce((sum, w) => sum + w, 0),
+    };
+  }
+}
 
 function adjustForDirection(rawValue, direction) {
   if (direction === "negative") {
@@ -35,7 +81,7 @@ function getAllIndicators() {
   return stmt.all();
 }
 
-function getSurveyData(yearMonth, regionCode = 'national') {
+function getSurveyData(yearMonth, regionCode = "national") {
   if (!isValidRegionCode(regionCode)) {
     throw new Error(`无效的区域代码: ${regionCode}`);
   }
@@ -51,20 +97,21 @@ function getSurveyData(yearMonth, regionCode = 'national') {
 
 function getMonthSequence(startMonth, endMonth, regionCode = null) {
   const allMonths = getAvailableMonths(regionCode);
-  return allMonths.filter(m => m >= startMonth && m <= endMonth);
+  return allMonths.filter((m) => m >= startMonth && m <= endMonth);
 }
 
 function getAllMonths(regionCode = null) {
   return getAvailableMonths(regionCode);
 }
 
-function calculateMonthIndex(yearMonth, regionCode = 'national') {
+function calculateMonthIndex(yearMonth, regionCode = "national") {
   const surveyData = getSurveyData(yearMonth, regionCode);
   if (surveyData.length === 0) {
     return null;
   }
 
   const indicators = getAllIndicators();
+  const weightCheck = checkIndicatorWeights(indicators);
   const missingIndicators = indicators.filter(
     (ind) => !surveyData.find((s) => s.indicator_code === ind.code),
   );
@@ -108,13 +155,20 @@ function calculateMonthIndex(yearMonth, regionCode = 'national') {
       code: i.code,
       name: i.name,
     })),
+    weightValidation: {
+      valid: weightCheck.valid,
+      totalWeight: weightCheck.totalWeight,
+      totalWeightPercent: `${(weightCheck.totalWeight * 100).toFixed(2)}%`,
+      error: weightCheck.error || null,
+    },
   };
 }
 
 function calculateWeightedNationalIndex(yearMonth) {
-  const regionCodes = REGIONS.filter(r => !r.isNational).map(r => r.code);
+  const regionCodes = REGIONS.filter((r) => !r.isNational).map((r) => r.code);
   const weights = getRegionWeights(yearMonth);
-  
+  const weightCheck = checkRegionWeights(weights);
+
   const regionResults = {};
   let weightedComposite = 0;
   let hasAllData = true;
@@ -136,31 +190,47 @@ function calculateWeightedNationalIndex(yearMonth) {
     weightedComposite = weightedComposite / totalWeight;
   }
 
-  const directNational = calculateMonthIndex(yearMonth, 'national');
-  
+  const directNational = calculateMonthIndex(yearMonth, "national");
+
   let validation = null;
   if (directNational && hasAllData) {
-    const diff = Math.round((weightedComposite - directNational.compositeIndex) * 100) / 100;
-    const diffPercent = Math.round(Math.abs(diff) / directNational.compositeIndex * 10000) / 100;
+    const diff =
+      Math.round((weightedComposite - directNational.compositeIndex) * 100) /
+      100;
+    const diffPercent =
+      Math.round((Math.abs(diff) / directNational.compositeIndex) * 10000) /
+      100;
     validation = {
       directNationalIndex: directNational.compositeIndex,
       weightedNationalIndex: Math.round(weightedComposite * 100) / 100,
       difference: diff,
       differencePercent: diffPercent,
       isValid: Math.abs(diff) < 2.0,
-      status: Math.abs(diff) < 2.0 ? '一致' : Math.abs(diff) < 5.0 ? '基本一致' : '差异较大'
+      status:
+        Math.abs(diff) < 2.0
+          ? "一致"
+          : Math.abs(diff) < 5.0
+            ? "基本一致"
+            : "差异较大",
     };
   }
 
   return {
     yearMonth,
-    regionCode: 'national',
+    regionCode: "national",
     compositeIndex: Math.round(weightedComposite * 100) / 100,
-    status: weightedComposite >= PROSPERITY_THRESHOLD ? "expanding" : "contracting",
+    status:
+      weightedComposite >= PROSPERITY_THRESHOLD ? "expanding" : "contracting",
     weights,
     regionResults,
     validation,
-    hasAllRegionData: hasAllData
+    hasAllRegionData: hasAllData,
+    weightValidation: {
+      valid: weightCheck.valid,
+      totalWeight: weightCheck.totalWeight,
+      totalWeightPercent: `${(weightCheck.totalWeight * 100).toFixed(2)}%`,
+      error: weightCheck.error || null,
+    },
   };
 }
 
@@ -171,7 +241,11 @@ function calculateMoM(currentMonth, previousMonth) {
   return Math.round((currentMonth - previousMonth) * 100) / 100;
 }
 
-function calculateConsecutiveStatus(allMonths, targetMonth, regionCode = 'national') {
+function calculateConsecutiveStatus(
+  allMonths,
+  targetMonth,
+  regionCode = "national",
+) {
   const sortedMonths = [...allMonths].sort();
   const targetIndex = sortedMonths.indexOf(targetMonth);
   if (targetIndex === -1) return 0;
@@ -198,7 +272,11 @@ function calculateConsecutiveStatus(allMonths, targetMonth, regionCode = 'nation
   return count;
 }
 
-function calculateConsecutiveRising(allMonths, targetMonth, regionCode = 'national') {
+function calculateConsecutiveRising(
+  allMonths,
+  targetMonth,
+  regionCode = "national",
+) {
   const sortedMonths = [...allMonths].sort();
   const targetIndex = sortedMonths.indexOf(targetMonth);
   if (targetIndex === -1) return 0;
@@ -223,7 +301,12 @@ function calculateConsecutiveRising(allMonths, targetMonth, regionCode = 'nation
   return count;
 }
 
-function calculateIndicatorConsecutive(allMonths, targetMonth, indicatorCode, regionCode = 'national') {
+function calculateIndicatorConsecutive(
+  allMonths,
+  targetMonth,
+  indicatorCode,
+  regionCode = "national",
+) {
   const sortedMonths = [...allMonths].sort();
   const targetIndex = sortedMonths.indexOf(targetMonth);
   if (targetIndex === -1)
@@ -266,30 +349,48 @@ function calculateIndicatorConsecutive(allMonths, targetMonth, indicatorCode, re
   return { consecutiveDecline, belowThreshold };
 }
 
-function calculateMonthDetail(yearMonth, regionCode = 'national') {
-  if (regionCode === 'national') {
+function calculateMonthDetail(yearMonth, regionCode = "national") {
+  if (regionCode === "national") {
     const weightedResult = calculateWeightedNationalIndex(yearMonth);
-    const directResult = calculateMonthIndex(yearMonth, 'national');
-    
+    const directResult = calculateMonthIndex(yearMonth, "national");
+
     if (!weightedResult && !directResult) return null;
-    
-    const allMonths = getAllMonths('national');
+
+    const allMonths = getAllMonths("national");
     const sortedMonths = [...allMonths].sort();
     const currentIndex = sortedMonths.indexOf(yearMonth);
     const prevMonth = currentIndex > 0 ? sortedMonths[currentIndex - 1] : null;
-    const prevResult = prevMonth ? calculateMonthIndex(prevMonth, 'national') : null;
+    const prevResult = prevMonth
+      ? calculateMonthIndex(prevMonth, "national")
+      : null;
 
     const baseResult = directResult || weightedResult;
-    const momChange = calculateMoM(baseResult.compositeIndex, prevResult?.compositeIndex);
-    const consecutiveStatusMonths = calculateConsecutiveStatus(allMonths, yearMonth, 'national');
-    const consecutiveRising = calculateConsecutiveRising(allMonths, yearMonth, 'national');
+    const momChange = calculateMoM(
+      baseResult.compositeIndex,
+      prevResult?.compositeIndex,
+    );
+    const consecutiveStatusMonths = calculateConsecutiveStatus(
+      allMonths,
+      yearMonth,
+      "national",
+    );
+    const consecutiveRising = calculateConsecutiveRising(
+      allMonths,
+      yearMonth,
+      "national",
+    );
 
     const riskPoints = [];
     const indicatorDetails = baseResult.indicatorDetails;
-    
+
     for (const code of Object.keys(indicatorDetails)) {
       const detail = indicatorDetails[code];
-      const indicatorTrend = calculateIndicatorConsecutive(allMonths, yearMonth, code, 'national');
+      const indicatorTrend = calculateIndicatorConsecutive(
+        allMonths,
+        yearMonth,
+        code,
+        "national",
+      );
 
       detail.consecutiveDecline = indicatorTrend.consecutiveDecline;
       detail.belowThreshold = indicatorTrend.belowThreshold;
@@ -353,7 +454,9 @@ function calculateMonthDetail(yearMonth, regionCode = 'national') {
   const sortedMonths = [...allMonths].sort();
   const currentIndex = sortedMonths.indexOf(yearMonth);
   const prevMonth = currentIndex > 0 ? sortedMonths[currentIndex - 1] : null;
-  const prevResult = prevMonth ? calculateMonthIndex(prevMonth, regionCode) : null;
+  const prevResult = prevMonth
+    ? calculateMonthIndex(prevMonth, regionCode)
+    : null;
 
   const momChange = calculateMoM(
     monthResult.compositeIndex,
@@ -362,9 +465,13 @@ function calculateMonthDetail(yearMonth, regionCode = 'national') {
   const consecutiveStatusMonths = calculateConsecutiveStatus(
     allMonths,
     yearMonth,
-    regionCode
+    regionCode,
   );
-  const consecutiveRising = calculateConsecutiveRising(allMonths, yearMonth, regionCode);
+  const consecutiveRising = calculateConsecutiveRising(
+    allMonths,
+    yearMonth,
+    regionCode,
+  );
 
   const riskPoints = [];
   for (const code of Object.keys(monthResult.indicatorDetails)) {
@@ -373,7 +480,7 @@ function calculateMonthDetail(yearMonth, regionCode = 'national') {
       allMonths,
       yearMonth,
       code,
-      regionCode
+      regionCode,
     );
 
     detail.consecutiveDecline = indicatorTrend.consecutiveDecline;
@@ -430,7 +537,7 @@ function calculateMonthDetail(yearMonth, regionCode = 'national') {
   };
 }
 
-function calculateHistory(startMonth, endMonth, regionCode = 'national') {
+function calculateHistory(startMonth, endMonth, regionCode = "national") {
   const months = getMonthSequence(startMonth, endMonth, regionCode);
   const results = [];
   const allMonths = getAllMonths(regionCode);
@@ -454,7 +561,7 @@ function calculateHistory(startMonth, endMonth, regionCode = 'national') {
   return results;
 }
 
-function compareTwoMonths(month1, month2, regionCode = 'national') {
+function compareTwoMonths(month1, month2, regionCode = "national") {
   const result1 = calculateMonthDetail(month1, regionCode);
   const result2 = calculateMonthDetail(month2, regionCode);
 
@@ -525,7 +632,7 @@ function compareTwoMonths(month1, month2, regionCode = 'national') {
 }
 
 function getRegionalComparison(yearMonth) {
-  const regionCodes = REGIONS.filter(r => !r.isNational).map(r => r.code);
+  const regionCodes = REGIONS.filter((r) => !r.isNational).map((r) => r.code);
   const results = {};
 
   for (const regionCode of regionCodes) {
@@ -533,7 +640,7 @@ function getRegionalComparison(yearMonth) {
     if (detail) {
       results[regionCode] = {
         regionCode,
-        regionName: REGIONS.find(r => r.code === regionCode)?.name,
+        regionName: REGIONS.find((r) => r.code === regionCode)?.name,
         compositeIndex: detail.compositeIndex,
         status: detail.status,
         expansionRatio: detail.expansionRatio,
@@ -543,21 +650,25 @@ function getRegionalComparison(yearMonth) {
     }
   }
 
-  const sorted = Object.values(results).sort((a, b) => b.compositeIndex - a.compositeIndex);
+  const sorted = Object.values(results).sort(
+    (a, b) => b.compositeIndex - a.compositeIndex,
+  );
   sorted.forEach((item, index) => {
     item.rank = index + 1;
   });
 
-  const national = calculateMonthDetail(yearMonth, 'national');
+  const national = calculateMonthDetail(yearMonth, "national");
 
   return {
     yearMonth,
-    national: national ? {
-      compositeIndex: national.compositeIndex,
-      status: national.status,
-      expansionRatio: national.expansionRatio,
-      momChange: national.momChange,
-    } : null,
+    national: national
+      ? {
+          compositeIndex: national.compositeIndex,
+          status: national.status,
+          expansionRatio: national.expansionRatio,
+          momChange: national.momChange,
+        }
+      : null,
     regions: sorted,
     regionCount: Object.keys(results).length,
   };
@@ -565,14 +676,14 @@ function getRegionalComparison(yearMonth) {
 
 function getRegionalExpansionRanking(startMonth, endMonth) {
   const months = getMonthSequence(startMonth, endMonth);
-  const regionCodes = REGIONS.filter(r => !r.isNational).map(r => r.code);
-  
+  const regionCodes = REGIONS.filter((r) => !r.isNational).map((r) => r.code);
+
   const regionStats = {};
-  
+
   for (const regionCode of regionCodes) {
     regionStats[regionCode] = {
       regionCode,
-      regionName: REGIONS.find(r => r.code === regionCode)?.name,
+      regionName: REGIONS.find((r) => r.code === regionCode)?.name,
       expansionMonths: 0,
       totalMonths: 0,
       avgIndex: 0,
@@ -590,9 +701,9 @@ function getRegionalExpansionRanking(startMonth, endMonth) {
         stat.indexValues.push({
           month,
           index: result.compositeIndex,
-          expanding: result.status === 'expanding'
+          expanding: result.status === "expanding",
         });
-        if (result.status === 'expanding') {
+        if (result.status === "expanding") {
           stat.expansionMonths++;
         }
         stat.latestIndex = result.compositeIndex;
@@ -604,11 +715,15 @@ function getRegionalExpansionRanking(startMonth, endMonth) {
   for (const regionCode of regionCodes) {
     const stat = regionStats[regionCode];
     if (stat.totalMonths > 0) {
-      stat.avgIndex = Math.round(
-        (stat.indexValues.reduce((sum, v) => sum + v.index, 0) / stat.totalMonths) * 100
-      ) / 100;
-      stat.expansionRate = Math.round((stat.expansionMonths / stat.totalMonths) * 1000) / 10;
-      
+      stat.avgIndex =
+        Math.round(
+          (stat.indexValues.reduce((sum, v) => sum + v.index, 0) /
+            stat.totalMonths) *
+            100,
+        ) / 100;
+      stat.expansionRate =
+        Math.round((stat.expansionMonths / stat.totalMonths) * 1000) / 10;
+
       ranking.push({
         regionCode: stat.regionCode,
         regionName: stat.regionName,
@@ -638,7 +753,7 @@ function getRegionalExpansionRanking(startMonth, endMonth) {
   };
 }
 
-function getStatistics(startMonth, endMonth, regionCode = 'national') {
+function getStatistics(startMonth, endMonth, regionCode = "national") {
   const history = calculateHistory(startMonth, endMonth, regionCode);
   const months = getMonthSequence(startMonth, endMonth, regionCode);
 
@@ -738,8 +853,8 @@ function getStatistics(startMonth, endMonth, regionCode = 'national') {
 
   let regionalComparison = null;
   let expansionRanking = null;
-  
-  if (regionCode === 'national') {
+
+  if (regionCode === "national") {
     const latestMonth = months.length > 0 ? months[months.length - 1] : null;
     if (latestMonth) {
       regionalComparison = getRegionalComparison(latestMonth);
@@ -793,4 +908,6 @@ module.exports = {
   getSurveyData,
   getAllMonths,
   getMonthSequence,
+  checkIndicatorWeights,
+  checkRegionWeights,
 };
